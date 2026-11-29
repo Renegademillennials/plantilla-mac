@@ -3,7 +3,7 @@
 # Va en el repositorio Renegademillennials/plantilla-mac como .github/workflows/compilar.yml
 # La clave la pega José en Settings > Secrets and variables > Actions, con el nombre CLAVE_CIFRADO.
 # La salida (macos.zip) sale cifrada con esa misma clave (openssl aes-256-cbc, pbkdf2):
-# nadie sin la clave puede usarla. Se descifra en Windows con tools/mac/descifrar_plantilla.sh
+# nadie sin la clave puede usarla. Se descifra en Windows con tools/mac/descifrar_plantilla.py
 name: Plantilla de Mac
 on:
   workflow_dispatch:
@@ -81,7 +81,7 @@ jobs:
           ls -la macos.zip
           shasum -a 256 macos.zip | cut -c1-64 > macos.zip.sha256
           C=$(printf '%s' "$CLAVE" | tr -d ' \r\n')
-          printf '%s' "$C" | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass stdin -in macos.zip -out macos.zip.enc
+          printf '%s' "$C" | openssl enc -aes-256-cbc -md sha256 -pbkdf2 -iter 200000 -salt -pass stdin -in macos.zip -out macos.zip.enc
           rm macos.zip
           mkdir salida && mv macos.zip.enc macos.zip.sha256 salida/
 
