@@ -1,0 +1,93 @@
+# Compila la plantilla de Mac (template_release, universal: Intel + Apple Silicon) de Godot 4.7.2
+# con NUESTRA clave de cifrado, en los Mac gratuitos de GitHub Actions.
+# Va en el repositorio Renegademillennials/plantilla-mac como .github/workflows/compilar.yml
+# La clave la pega José en Settings > Secrets and variables > Actions, con el nombre CLAVE_CIFRADO.
+# La salida (macos.zip) sale cifrada con esa misma clave (openssl aes-256-cbc, pbkdf2):
+# nadie sin la clave puede usarla. Se descifra en Windows con tools/mac/descifrar_plantilla.sh
+name: Plantilla de Mac
+on:
+  workflow_dispatch:
+
+jobs:
+  compilar:
+    runs-on: macos-26
+    timeout-minutes: 300
+    steps:
+      - name: Comprobar la clave (sin mostrarla)
+        env:
+          CLAVE: ${{ secrets.CLAVE_CIFRADO }}
+        run: |
+          C=$(printf '%s' "$CLAVE" | tr -d ' \r\n')
+          if ! printf '%s' "$C" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+            echo "::error::La clave CLAVE_CIFRADO falta o no tiene 64 caracteres hexadecimales"; exit 1
+          fi
+          echo "Clave correcta (64 caracteres)."
+
+      - name: Descargar Godot 4.7.2-stable
+        uses: actions/checkout@v4
+        with:
+          repository: godotengine/godot
+          ref: 4.7.2-stable
+          submodules: recursive
+
+      - name: Python y SCons
+        uses: ./.github/actions/godot-deps
+
+      - name: ANGLE
+        id: angle
+        run: |
+          if python ./misc/scripts/install_angle.py; then echo "ON=yes" >> "$GITHUB_OUTPUT"; else echo "ON=no" >> "$GITHUB_OUTPUT"; fi
+
+      - name: AccessKit
+        id: accesskit
+        run: |
+          if python3 ./misc/scripts/install_accesskit.py; then echo "ON=yes" >> "$GITHUB_OUTPUT"; else echo "ON=no" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Vulkan SDK
+        id: vulkan
+        run: |
+          if sh misc/scripts/install_vulkan_sdk_macos.sh; then echo "ON=yes" >> "$GITHUB_OUTPUT"; else echo "ON=no" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Compilar (Intel y Apple Silicon)
+        env:
+          CLAVE: ${{ secrets.CLAVE_CIFRADO }}
+        run: |
+          export SCRIPT_AES256_ENCRYPTION_KEY=$(printf '%s' "$CLAVE" | tr -d ' \r\n')
+          export BUILD_NAME=official
+          rm -rf editor
+          for A in x86_64 arm64; do
+            scons platform=macos target=template_release arch=$A production=yes debug_symbols=no \
+              vulkan=${{ steps.vulkan.outputs.ON }} accesskit=${{ steps.accesskit.outputs.ON }} \
+              angle=${{ steps.angle.outputs.ON }} module_text_server_fb_enabled=yes -j$(sysctl -n hw.ncpu)
+          done
+
+      - name: Montar macos.zip y cifrarlo
+        env:
+          CLAVE: ${{ secrets.CLAVE_CIFRADO }}
+        run: |
+          lipo -create bin/godot.macos.template_release.x86_64 bin/godot.macos.template_release.arm64 -output bin/godot_macos_release.universal
+          strip bin/godot_macos_release.universal
+          chmod +x bin/godot_macos_release.universal
+          lipo -info bin/godot_macos_release.universal
+          mkdir -p plantilla
+          cp -R misc/dist/macos_template.app plantilla/
+          mkdir -p plantilla/macos_template.app/Contents/MacOS
+          cp bin/godot_macos_release.universal plantilla/macos_template.app/Contents/MacOS/godot_macos_release.universal
+          # El mismo binario universal también con el nombre x86_64: exportando como «x86_64» Godot no exige
+          # reimportar las texturas en ETC2/ASTC (la versión universal lleva igualmente solo S3TC) y el
+          # binario sigue siendo universal, nativo en Apple Silicon.
+          cp bin/godot_macos_release.universal plantilla/macos_template.app/Contents/MacOS/godot_macos_release.x86_64
+          (cd plantilla && zip -qry ../macos.zip macos_template.app)
+          ls -la macos.zip
+          shasum -a 256 macos.zip | cut -c1-64 > macos.zip.sha256
+          C=$(printf '%s' "$CLAVE" | tr -d ' \r\n')
+          printf '%s' "$C" | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass stdin -in macos.zip -out macos.zip.enc
+          rm macos.zip
+          mkdir salida && mv macos.zip.enc macos.zip.sha256 salida/
+
+      - name: Guardar (cifrada, 3 días)
+        uses: actions/upload-artifact@v4
+        with:
+          name: plantilla-mac-cifrada
+          path: salida/
+          retention-days: 3
